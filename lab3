@@ -1,0 +1,486 @@
+#include <iostream>
+#include <vector>
+#include <string>
+#include <random>
+#include <cmath>
+#include <iomanip>
+#include <limits>
+#include <algorithm>
+#include <clocale>
+#include <omp.h>
+
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#endif
+
+using Matrix = std::vector<std::vector<double>>;
+constexpr double INF = 1e15; // Умовна нескінченність (∞)
+
+// ==================== ДОПОМІЖНІ ФУНКЦІЇ ====================
+
+int readIntInRange(const std::string& prompt, int minVal, int maxVal) {
+    int value;
+    while (true) {
+        std::cout << prompt;
+        if (std::cin >> value && value >= minVal && value <= maxVal) {
+            return value;
+        }
+        std::cout << "Помилка! Введіть ціле число від " << minVal << " до " << maxVal << ".\n";
+        std::cin.clear();
+        std::cin.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+    }
+}
+
+double readDouble(const std::string& prompt) {
+    double value;
+    while (true) {
+        std::cout << prompt;
+        if (std::cin >> value) {
+            return value;
+        }
+        std::cout << "Помилка! Введіть коректне число.\n";
+        std::cin.clear();
+        std::cin.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+    }
+}
+
+void printSpeedup(double timeSeq, double timePar) {
+    if (timePar > 1e-9) {
+        std::cout << "   Прискорення (Speedup): " << std::fixed << std::setprecision(2)
+            << (timeSeq / timePar) << "x\n";
+    }
+    else {
+        std::cout << "   Прискорення (Speedup): н/д (розмір даних замалий для точного заміру часу)\n";
+    }
+}
+
+// ==================== ЗАВДАННЯ 1: ВЕКТОРНІ ОБЧИСЛЕННЯ (ВАРІАНТ 12) ====================
+
+void generateRandomVectorData(std::vector<double>& A, std::vector<double>& B) {
+    int n = readIntInRange("Введіть розмірність масивів N (від 5 до 1000000): ", 5, 1000000);
+    double minVal = readDouble("Введіть мінімальне значення елементів (наприклад, -10.0): ");
+    double maxVal = readDouble("Введіть максимальне значення елементів (наприклад, 10.0): ");
+    while (maxVal < minVal) {
+        std::cout << "Помилка! Максимальне значення не може бути меншим за мінімальне.\n";
+        maxVal = readDouble("Введіть максимальне значення елементів: ");
+    }
+
+    int seedMode = readIntInRange(
+        "Оберіть режим генератора (1 - фіксований seed=42, 2 - випадковий seed): ", 1, 2
+    );
+    unsigned int seed = (seedMode == 1) ? 42u : std::random_device{}();
+    std::mt19937 gen(seed);
+    std::uniform_real_distribution<double> dist(minVal, maxVal);
+
+    A.resize(n);
+    B.resize(n);
+    for (int i = 0; i < n; ++i) {
+        A[i] = dist(gen);
+        B[i] = dist(gen);
+    }
+
+    std::cout << "Згенеровано випадкові масиви розміром N = " << n
+        << " у діапазоні [" << minVal << "; " << maxVal << "] (seed = " << seed << ").\n";
+}
+
+void loadTestVectorData(std::vector<double>& A, std::vector<double>& B, int testCase) {
+    if (testCase == 1) {
+        A = { 1.0, 0.0, -1.0, 1.2, 0.1 };
+        B = { 0.0, 0.0,  0.0, 2.0, 1.0 };
+        std::cout << "Обрано Тест №1: контрольний набір (N = 5) для ручної перевірки.\n";
+    }
+    else if (testCase == 2) {
+        A = { 0.0, 1.0, -1.0,  2.5, -2.5, 5.0, -5.0, 0.25 };
+        B = { 0.0, 1.0, -1.0, -2.5,  2.5, 0.0,  0.0, -0.625 };
+        std::cout << "Обрано Тест №2: набір із крайовими значеннями (N = 8).\n";
+    }
+    else {
+        const int n = 500000;
+        A.resize(n);
+        B.resize(n);
+        for (int i = 0; i < n; ++i) {
+            A[i] = std::sin(i * 0.01) * 5.0;
+            B[i] = std::cos(i * 0.01) * 5.0;
+        }
+        std::cout << "Обрано Тест №3: еталонний детермінований набір для бенчмарку (N = 500000).\n";
+    }
+}
+
+// C[i] = 0.6*(A[i] + 0.4*B[i])^3 - 0.8*(A[i] + 0.4*B[i]) + 0.25
+inline double computeVariant12(double a, double b) {
+    double u = a + 0.4 * b;
+    return 0.6 * u * u * u - 0.8 * u + 0.25;
+}
+
+double runSequentialVector(const std::vector<double>& A, const std::vector<double>& B, std::vector<double>& C) {
+    int n = static_cast<int>(A.size());
+    double startTime = omp_get_wtime();
+
+    for (int i = 0; i < n; ++i) {
+        C[i] = computeVariant12(A[i], B[i]);
+    }
+
+    return omp_get_wtime() - startTime;
+}
+
+double runParallelVector(const std::vector<double>& A, const std::vector<double>& B, std::vector<double>& C, int numThreads) {
+    int n = static_cast<int>(A.size());
+    double startTime = omp_get_wtime();
+
+#pragma omp parallel for num_threads(numThreads) schedule(static)
+    for (int i = 0; i < n; ++i) {
+        C[i] = computeVariant12(A[i], B[i]);
+    }
+
+    return omp_get_wtime() - startTime;
+}
+
+double getMaxVectorDifference(const std::vector<double>& seq, const std::vector<double>& par) {
+    double maxDiff = 0.0;
+    for (size_t i = 0; i < seq.size(); ++i) {
+        maxDiff = std::max(maxDiff, std::fabs(seq[i] - par[i]));
+    }
+    return maxDiff;
+}
+
+void runTask1Vector() {
+    std::cout << "\n--- ЗАВДАННЯ 1: Векторні обчислення (Варіант 12) ---\n";
+    std::cout << "Формула: C[i] = 0.6*(A[i] + 0.4*B[i])^3 - 0.8*(A[i] + 0.4*B[i]) + 0.25\n\n";
+    std::cout << "Оберіть спосіб формування вхідних даних:\n";
+    std::cout << "  1. Випадкова генерація (задати розмір N та діапазон)\n";
+    std::cout << "  2. Тестовий набір №1: Малий набір (N = 5, для ручної перевірки)\n";
+    std::cout << "  3. Тестовий набір №2: Крайові значення (N = 8)\n";
+    std::cout << "  4. Тестовий набір №3: Великий еталонний набір (N = 500 000)\n";
+
+    int dataChoice = readIntInRange("Ваш вибір (1-4): ", 1, 4);
+    std::cout << "\n";
+
+    std::vector<double> A, B;
+    if (dataChoice == 1) {
+        generateRandomVectorData(A, B);
+    }
+    else {
+        loadTestVectorData(A, B, dataChoice - 1);
+    }
+
+    int n = static_cast<int>(A.size());
+    std::cout << "\n";
+
+    int threads1 = readIntInRange("Введіть кількість потоків для 1-го паралельного заміру (від 2 до 64): ", 2, 64);
+    int threads2 = readIntInRange("Введіть кількість потоків для 2-го паралельного заміру (від 2 до 64): ", 2, 64);
+
+    std::vector<double> C_seq(n), C_par1(n), C_par2(n);
+
+    double timeSeq = runSequentialVector(A, B, C_seq);
+    double timePar1 = runParallelVector(A, B, C_par1, threads1);
+    double timePar2 = runParallelVector(A, B, C_par2, threads2);
+
+    std::cout << "\n-----------------------------------------------------------------\n";
+    std::cout << "Результати обчислень для N = " << n << ":\n";
+    std::cout << "-----------------------------------------------------------------\n";
+    std::cout << std::fixed << std::setprecision(6);
+
+    std::cout << "1. Послідовна версія (1 потік):\n";
+    std::cout << "   Час виконання: " << timeSeq << " с (" << timeSeq * 1000.0 << " мс)\n\n";
+
+    std::cout << "2. Паралельна версія (" << threads1 << " потоків):\n";
+    std::cout << "   Час виконання: " << timePar1 << " с (" << timePar1 * 1000.0 << " мс)\n";
+    printSpeedup(timeSeq, timePar1);
+    std::cout << "   Максимальна похибка: " << std::scientific << getMaxVectorDifference(C_seq, C_par1) << "\n\n";
+
+    std::cout << std::fixed << std::setprecision(6);
+    std::cout << "3. Паралельна версія (" << threads2 << " потоків):\n";
+    std::cout << "   Час виконання: " << timePar2 << " с (" << timePar2 * 1000.0 << " мс)\n";
+    printSpeedup(timeSeq, timePar2);
+    std::cout << "   Максимальна похибка: " << std::scientific << getMaxVectorDifference(C_seq, C_par2) << "\n";
+
+    int elementsToShow = (n <= 10) ? n : 5;
+    std::cout << "\n-----------------------------------------------------------------\n";
+    std::cout << "Перші " << elementsToShow << " елементів результуючого масиву C:\n";
+    std::cout << std::fixed << std::setprecision(4);
+    for (int i = 0; i < elementsToShow; ++i) {
+        std::cout << "C[" << i << "] = " << C_seq[i]
+            << "  (A[" << i << "] = " << A[i] << ", B[" << i << "] = " << B[i] << ")\n";
+    }
+}
+
+// ==================== ЗАВДАННЯ 2: АЛГОРИТМ ФЛОЙДА-УОРШЕЛЛА ====================
+
+void generateRandomMatrix(Matrix& W) {
+    int n = readIntInRange("Введіть розмірність матриці N (від 2 до 2000): ", 2, 2000);
+    int density = readIntInRange("Введіть щільність ребер у % (від 10 до 100): ", 10, 100);
+
+    double minWeight = readDouble("Введіть мінімальну вагу ребра (наприклад, 1 або -5): ");
+    double maxWeight = readDouble("Введіть максимальну вагу ребра (наприклад, 20): ");
+    while (maxWeight < minWeight) {
+        std::cout << "Помилка! Максимальна вага не може бути меншою за мінімальну.\n";
+        maxWeight = readDouble("Введіть максимальну вагу ребра: ");
+    }
+
+    int valueType = readIntInRange(
+        "Оберіть тип ваг (1 - цілі числа, 2 - дробові числа): ", 1, 2
+    );
+    int seedMode = readIntInRange(
+        "Оберіть режим генератора (1 - фіксований seed=42, 2 - випадковий seed): ", 1, 2
+    );
+
+    unsigned int seed = (seedMode == 1) ? 42u : std::random_device{}();
+    std::mt19937 gen(seed);
+    std::uniform_int_distribution<int> probDist(1, 100);
+
+    W.assign(n, std::vector<double>(n, INF));
+
+    if (valueType == 1) {
+        std::uniform_int_distribution<int> intDist(
+            static_cast<int>(std::round(minWeight)),
+            static_cast<int>(std::round(maxWeight))
+        );
+        for (int i = 0; i < n; ++i) {
+            W[i][i] = 0.0;
+            for (int j = 0; j < n; ++j) {
+                if (i != j && probDist(gen) <= density) {
+                    W[i][j] = static_cast<double>(intDist(gen));
+                }
+            }
+        }
+    }
+    else {
+        std::uniform_real_distribution<double> realDist(minWeight, maxWeight);
+        for (int i = 0; i < n; ++i) {
+            W[i][i] = 0.0;
+            for (int j = 0; j < n; ++j) {
+                if (i != j && probDist(gen) <= density) {
+                    W[i][j] = std::round(realDist(gen) * 10.0) / 10.0;
+                }
+            }
+        }
+    }
+
+    std::cout << "Згенеровано матрицю " << n << "x" << n
+        << " (щільність " << density << "%, seed = " << seed << ").\n";
+}
+
+void loadTest7(Matrix& W) {
+    W = {
+        { 0, INF, INF, INF, INF, INF, INF },
+        { INF,   0,   5, INF, INF, INF, INF },
+        { 2, INF,   0, INF, INF,  -2,   6 },
+        { 7,   8, INF,   0, INF, INF, INF },
+        { INF,  10, INF, INF,   0, INF,   9 },
+        { 12, INF,  13, INF, INF,   0, INF },
+        { -5,  15, INF,  -6, INF, INF,   0 }
+    };
+    std::cout << "Завантажено Тест 7 (матриця 7x7).\n";
+}
+
+void loadTest8(Matrix& W) {
+    W = {
+        { 0, INF,   1, INF,   3, INF,   4 },
+        { INF,   0, INF, INF, INF, INF, INF },
+        { 2, INF,   0, INF, INF,  -2,   6 },
+        { 7,   8, INF,   0, INF, INF, INF },
+        { INF,  10, INF,  11,   0, INF,   9 },
+        { INF, INF, INF, INF, INF,   0, INF },
+        { -3,  14, INF,  -1, INF, INF,   0 }
+    };
+    std::cout << "Завантажено Тест 8 (матриця 7x7).\n";
+}
+
+void loadBenchmarkMatrix(Matrix& W) {
+    const int n = 500;
+    W.assign(n, std::vector<double>(n, INF));
+    for (int i = 0; i < n; ++i) {
+        W[i][i] = 0.0;
+        for (int j = 0; j < n; ++j) {
+            if (i != j && ((i * 7 + j * 13) % 5 != 0)) {
+                W[i][j] = static_cast<double>((i + j) % 25 + 1);
+            }
+        }
+    }
+    std::cout << "Завантажено еталонну матрицю 500x500 для заміру прискорення.\n";
+}
+
+double runSequentialFloydWarshall(const Matrix& W, Matrix& D) {
+    D = W;
+    int n = static_cast<int>(D.size());
+    double startTime = omp_get_wtime();
+
+    for (int k = 0; k < n; ++k) {
+        for (int i = 0; i < n; ++i) {
+            double dik = D[i][k];
+            if (dik >= INF / 2.0) continue;
+            for (int j = 0; j < n; ++j) {
+                if (D[k][j] >= INF / 2.0) continue;
+                double throughK = dik + D[k][j];
+                if (throughK < D[i][j]) {
+                    D[i][j] = throughK;
+                }
+            }
+        }
+    }
+
+    return omp_get_wtime() - startTime;
+}
+
+double runParallelFloydWarshall(const Matrix& W, Matrix& D, int numThreads) {
+    D = W;
+    int n = static_cast<int>(D.size());
+    double startTime = omp_get_wtime();
+
+    for (int k = 0; k < n; ++k) {
+#pragma omp parallel for num_threads(numThreads) schedule(static)
+        for (int i = 0; i < n; ++i) {
+            double dik = D[i][k];
+            if (dik >= INF / 2.0) continue;
+            for (int j = 0; j < n; ++j) {
+                if (D[k][j] >= INF / 2.0) continue;
+                double throughK = dik + D[k][j];
+                if (throughK < D[i][j]) {
+                    D[i][j] = throughK;
+                }
+            }
+        }
+    }
+
+    return omp_get_wtime() - startTime;
+}
+
+bool hasNegativeCycle(const Matrix& D) {
+    for (size_t i = 0; i < D.size(); ++i) {
+        if (D[i][i] < -1e-9) {
+            return true;
+        }
+    }
+    return false;
+}
+
+double getMaxMatrixDifference(const Matrix& seq, const Matrix& par) {
+    double maxDiff = 0.0;
+    size_t n = seq.size();
+    for (size_t i = 0; i < n; ++i) {
+        for (size_t j = 0; j < n; ++j) {
+            bool seqInf = (seq[i][j] >= INF / 2.0);
+            bool parInf = (par[i][j] >= INF / 2.0);
+            if (seqInf && parInf) continue;
+            if (seqInf != parInf) return INF;
+            maxDiff = std::max(maxDiff, std::fabs(seq[i][j] - par[i][j]));
+        }
+    }
+    return maxDiff;
+}
+
+void printMatrix(const Matrix& M, const std::string& title) {
+    int n = static_cast<int>(M.size());
+    int limit = (n <= 12) ? n : 7;
+
+    std::cout << "\n" << title;
+    if (n > 12) {
+        std::cout << " (верхній лівий фрагмент " << limit << "x" << limit << " із " << n << "x" << n << ")";
+    }
+    std::cout << ":\n";
+
+    for (int i = 0; i < limit; ++i) {
+        for (int j = 0; j < limit; ++j) {
+            if (M[i][j] >= INF / 2.0) {
+                std::cout << std::setw(7) << "INF";
+            }
+            else if (std::fabs(M[i][j] - std::round(M[i][j])) < 1e-9) {
+                std::cout << std::setw(7) << static_cast<long long>(std::round(M[i][j]));
+            }
+            else {
+                std::cout << std::setw(7) << std::fixed << std::setprecision(1) << M[i][j];
+            }
+        }
+        std::cout << "\n";
+    }
+}
+
+void runTask2FloydWarshall(int mode) {
+    std::cout << "\n--- ЗАВДАННЯ 2: Алгоритм Флойда-Уоршелла (OpenMP) ---\n";
+
+    Matrix W;
+    switch (mode) {
+    case 2: generateRandomMatrix(W); break;
+    case 3: loadTest7(W);            break;
+    case 4: loadTest8(W);            break;
+    case 5: loadBenchmarkMatrix(W);  break;
+    }
+
+    int n = static_cast<int>(W.size());
+    std::cout << "\n";
+
+    int threads1 = readIntInRange("Введіть кількість потоків для 1-го паралельного заміру (від 2 до 64): ", 2, 64);
+    int threads2 = readIntInRange("Введіть кількість потоків для 2-го паралельного заміру (від 2 до 64): ", 2, 64);
+
+    Matrix D_seq, D_par1, D_par2;
+
+    double timeSeq = runSequentialFloydWarshall(W, D_seq);
+    double timePar1 = runParallelFloydWarshall(W, D_par1, threads1);
+    double timePar2 = runParallelFloydWarshall(W, D_par2, threads2);
+
+    std::cout << "\n-----------------------------------------------------------------\n";
+    std::cout << "Результати алгоритму Флойда-Уоршелла для матриці " << n << "x" << n << ":\n";
+    std::cout << "-----------------------------------------------------------------\n";
+    std::cout << std::fixed << std::setprecision(6);
+
+    std::cout << "1. Послідовна версія (1 потік):\n";
+    std::cout << "   Час виконання: " << timeSeq << " с (" << timeSeq * 1000.0 << " мс)\n\n";
+
+    std::cout << "2. Паралельна версія (" << threads1 << " потоків):\n";
+    std::cout << "   Час виконання: " << timePar1 << " с (" << timePar1 * 1000.0 << " мс)\n";
+    printSpeedup(timeSeq, timePar1);
+    std::cout << "   Максимальна похибка: " << std::scientific << getMaxMatrixDifference(D_seq, D_par1) << "\n\n";
+
+    std::cout << std::fixed << std::setprecision(6);
+    std::cout << "3. Паралельна версія (" << threads2 << " потоків):\n";
+    std::cout << "   Час виконання: " << timePar2 << " с (" << timePar2 * 1000.0 << " мс)\n";
+    printSpeedup(timeSeq, timePar2);
+    std::cout << "   Максимальна похибка: " << std::scientific << getMaxMatrixDifference(D_seq, D_par2) << "\n";
+
+    if (hasNegativeCycle(D_seq)) {
+        std::cout << "\n[Увага] У графі виявлено цикл від'ємної ваги (на головній діагоналі є від'ємні значення).\n";
+    }
+
+    printMatrix(W, "Вхідна матриця ваг W");
+    printMatrix(D_seq, "Матриця найкоротших шляхів D");
+}
+
+// ==================== ГОЛОВНА ФУНКЦІЯ ====================
+
+int main() {
+#ifdef _WIN32
+#ifdef _MSVC_EXECUTION_CHARACTER_SET
+    SetConsoleOutputCP(_MSVC_EXECUTION_CHARACTER_SET);
+    SetConsoleCP(_MSVC_EXECUTION_CHARACTER_SET);
+#else
+    SetConsoleOutputCP(CP_UTF8);
+    SetConsoleCP(CP_UTF8);
+#endif
+#endif
+    std::setlocale(LC_ALL, "");
+
+    std::cout << "=================================================================\n";
+    std::cout << "  Лабораторна робота №3 | Варіант 12 (OpenMP)\n";
+    std::cout << "=================================================================\n";
+    std::cout << "Доступно логічних потоків процесора: " << omp_get_max_threads() << "\n\n";
+
+    std::cout << "Оберіть дію на старті:\n";
+    std::cout << "  1. Завдання 1: Векторні обчислення (формула варіанта 12)\n";
+    std::cout << "  2. Завдання 2 (Флойд-Уоршелл): Згенерувати випадкову матрицю\n";
+    std::cout << "  3. Завдання 2 (Флойд-Уоршелл): Тест 7 (матриця 7x7)\n";
+    std::cout << "  4. Завдання 2 (Флойд-Уоршелл): Тест 8 (матриця 7x7)\n";
+    std::cout << "  5. Завдання 2 (Флойд-Уоршелл): Еталонна матриця 500x500 (бенчмарк)\n";
+
+    int choice = readIntInRange("Ваш вибір (1-5): ", 1, 5);
+
+    if (choice == 1) {
+        runTask1Vector();
+    }
+    else {
+        runTask2FloydWarshall(choice);
+    }
+
+    std::cout << "=================================================================\n";
+    return 0;
+}
